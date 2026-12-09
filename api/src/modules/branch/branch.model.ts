@@ -1,6 +1,6 @@
 import mongoose, { Schema } from "mongoose";
 import { IBranch } from "./branch.interface";
-
+import { BRANCH_STATUSES } from "../../constants/auth";
 
 const branchSchema = new Schema<IBranch>({
     branchCode: {
@@ -27,6 +27,12 @@ const branchSchema = new Schema<IBranch>({
     phone: {
         type: String,
         required: true
+    },
+    status: {
+        type: String,
+        enum: Object.values(BRANCH_STATUSES),
+        default: BRANCH_STATUSES.ACTIVE,
+        required: true,
     },
 },
 

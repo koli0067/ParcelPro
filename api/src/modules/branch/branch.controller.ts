@@ -46,10 +46,25 @@ import { BranchService } from './branch.service';
   }
 };
 
+const updateBranchStatus = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const { id } = req.params as { id: string };
+    const result = await BranchService.updateBranchStatus(id, req.body.status);
+    res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
 
 
 export const BranchController = {
     getAllBranches,
     createBranch,
     getBranchById,
+    updateBranchStatus,
 }

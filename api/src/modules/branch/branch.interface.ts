@@ -1,3 +1,5 @@
+import type { BranchStatus } from "../../constants/auth";
+
 export interface IBranch {
   branchCode: string;
   name: string;
@@ -5,6 +7,7 @@ export interface IBranch {
   district: string;
   area: string;
   phone: string;
+  status: BranchStatus;
   createdAt?: Date;
   updatedAt?: Date;
 }

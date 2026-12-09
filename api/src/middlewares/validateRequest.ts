@@ -26,6 +26,15 @@ const validateRequest = (
       );
     }
 
+    if (part === "query") {
+      Object.defineProperty(req, "query", {
+        configurable: true,
+        enumerable: true,
+        value: result.data,
+      });
+    } else {
+      Object.assign(req, { [part]: result.data });
+    }
     next();
   };
 };

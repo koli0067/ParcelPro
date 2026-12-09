@@ -1,9 +1,9 @@
-import type { User } from "../modules/user/user.interface";
+import type { AuthenticatedUser } from "../modules/user/user.interface";
 
 declare global {
   namespace Express {
     interface Request {
-      user?: User;
+      user?: AuthenticatedUser;
       requestId?: string;
     }
   }
