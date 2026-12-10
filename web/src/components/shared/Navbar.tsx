@@ -1,7 +1,21 @@
+"use client";
+
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import NavbarAuthActions from "./NavbarAuthActions";
 
 const Navbar = () => {
+  const pathname = usePathname();
+
+  if (
+    pathname?.startsWith("/customer") ||
+    pathname?.startsWith("/dashboard") ||
+    pathname?.startsWith("/admin") ||
+    pathname?.startsWith("/operator")
+  ) {
+    return null;
+  }
+
   return (
     <header className="sticky top-0 z-50 w-full border-b border-slate-100 bg-white/95 backdrop-blur">
       <nav className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4 lg:px-8">
