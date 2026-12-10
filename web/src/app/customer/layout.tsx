@@ -30,16 +30,16 @@ const navItems = [
   { label: "Dashboard", href: "/customer/dashboard", icon: LayoutDashboard },
   {
     label: "Book Parcel",
-    href: "/customer/dashboard/book-parcel",
+    href: "/customer/book-parcel",
     icon: PackagePlus,
   },
-  { label: "My Parcels", href: "/customer/dashboard/my-parcels", icon: Package },
+  { label: "My Parcels", href: "/customer/my-parcels", icon: Package },
   {
     label: "Track Parcel",
-    href: "/customer/dashboard/track",
+    href: "/customer/track",
     icon: SearchCheck,
   },
-  { label: "Profile", href: "/customer/dashboard/profile", icon: UserCircle },
+  { label: "Profile", href: "/customer/profile", icon: UserCircle },
 ];
 
 export default function CustomerDashboardLayout({
