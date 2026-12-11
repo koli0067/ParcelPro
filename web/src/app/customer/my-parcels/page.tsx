@@ -1,8 +1,6 @@
 "use client";
 
 import { motion } from "framer-motion";
-import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
 import {
   Check,
   Copy,
@@ -11,6 +9,8 @@ import {
   Search,
   XCircle,
 } from "lucide-react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 interface ParcelItem {
   _id: string;
@@ -35,8 +35,39 @@ interface ParcelItem {
   createdAt?: string;
 }
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api/v1";
+const apiOrigin = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000"
+).replace(/\/+$/, "");
+const API_BASE = apiOrigin.endsWith("/api/v1")
+  ? apiOrigin
+  : `${apiOrigin}/api/v1`;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+const readResponse = async (response: Response): Promise<unknown> => {
+  const body: unknown = await response.json().catch(() => null);
+  const message =
+    isRecord(body) && typeof body.message === "string"
+      ? body.message
+      : undefined;
+
+  if (!response.ok) {
+    throw new Error(message || `Request failed (${response.status})`);
+  }
+  return body;
+};
+
+const isParcelItem = (value: unknown): value is ParcelItem =>
+  isRecord(value) &&
+  typeof value._id === "string" &&
+  typeof value.trackingId === "string" &&
+  typeof value.receiverName === "string" &&
+  typeof value.receiverPhone === "string" &&
+  typeof value.receiverAddress === "string" &&
+  typeof value.status === "string" &&
+  typeof value.deliveryFee === "number" &&
+  typeof value.codAmount === "number";
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -75,6 +106,7 @@ export default function MyParcelsPage() {
   const [parcels, setParcels] = useState<ParcelItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
@@ -82,28 +114,35 @@ export default function MyParcelsPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
-  const loadParcels = async () => {
+  const loadParcels = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setLoadError(null);
     try {
       const res = await fetch(`${API_BASE}/parcels`, {
         credentials: "include",
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || "Failed to load parcels");
+      const body = await readResponse(res);
+      if (!isRecord(body) || !Array.isArray(body.data)) {
+        throw new Error("The server returned an invalid parcels response");
       }
-      setParcels(Array.isArray(data.data) ? data.data : []);
+      if (!body.data.every(isParcelItem)) {
+        throw new Error("The server returned invalid parcel details");
+      }
+      setParcels(body.data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
+      const message =
+        err instanceof Error ? err.message : "Something went wrong";
+      setLoadError(message);
+      setError(message);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadParcels();
-  }, []);
+    void loadParcels();
+  }, [loadParcels]);
 
   const filteredParcels = useMemo(() => {
     return parcels.filter((item) => {
@@ -130,6 +169,10 @@ export default function MyParcelsPage() {
   };
 
   const handleCancelParcel = async (parcelId: string) => {
+    if (!window.confirm("Cancel this parcel? This action cannot be undone.")) {
+      return;
+    }
+
     setCancellingId(parcelId);
     setError(null);
     setMessage(null);
@@ -143,13 +186,12 @@ export default function MyParcelsPage() {
           note: "Cancelled by customer",
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || "Failed to cancel parcel");
-      }
+      await readResponse(res);
       setMessage("Parcel booking cancelled successfully.");
       setParcels((prev) =>
-        prev.map((p) => (p._id === parcelId ? { ...p, status: "cancelled" } : p)),
+        prev.map((p) =>
+          p._id === parcelId ? { ...p, status: "cancelled" } : p,
+        ),
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
@@ -192,7 +234,7 @@ export default function MyParcelsPage() {
 
           <motion.div whileHover={{ y: -1 }} whileTap={{ scale: 0.98 }}>
             <Link
-              href="/customer/dashboard/book-parcel"
+              href="/customer/book-parcel"
               className="flex items-center gap-1.5 rounded-lg bg-[#0F766E] px-4 py-2 text-xs font-medium text-white shadow-xs hover:opacity-95"
             >
               <PackagePlus className="h-3.5 w-3.5" />
@@ -249,6 +291,7 @@ export default function MyParcelsPage() {
           <option value="in_transit">In Transit</option>
           <option value="out_for_delivery">Out for Delivery</option>
           <option value="delivered">Delivered</option>
+          <option value="failed">Failed</option>
           <option value="cancelled">Cancelled</option>
         </select>
       </motion.div>
@@ -260,13 +303,28 @@ export default function MyParcelsPage() {
       >
         {loading ? (
           <p className="p-6 text-sm text-slate-500">Loading your parcels...</p>
+        ) : loadError ? (
+          <div className="p-8 text-center">
+            <p className="text-sm text-slate-600">
+              Could not load parcels. Please try again.
+            </p>
+            <button
+              type="button"
+              onClick={() => void loadParcels()}
+              className="mt-3 rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Retry
+            </button>
+          </div>
         ) : filteredParcels.length === 0 ? (
           <div className="p-8 text-center">
             <p className="text-sm text-slate-600">
-              No matching parcels found.
+              {parcels.length === 0
+                ? "You have not booked any parcels yet."
+                : "No parcels match your search or status filter."}
             </p>
             <Link
-              href="/customer/dashboard/book-parcel"
+              href="/customer/book-parcel"
               className="mt-3 inline-block rounded-lg bg-[#0F766E] px-4 py-2 text-xs font-medium text-white hover:opacity-95"
             >
               Book a Parcel
@@ -351,7 +409,7 @@ export default function MyParcelsPage() {
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex items-center gap-2">
                       <Link
-                        href={`/customer/dashboard/track?code=${encodeURIComponent(
+                        href={`/customer/track?code=${encodeURIComponent(
                           parcel.trackingId,
                         )}`}
                         className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
