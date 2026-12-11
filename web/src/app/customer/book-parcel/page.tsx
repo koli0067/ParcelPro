@@ -1,9 +1,9 @@
 "use client";
 
 import { motion } from "framer-motion";
-import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
 import { CheckCircle2, PackagePlus, Sparkles } from "lucide-react";
+import Link from "next/link";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 
 interface BranchItem {
   _id: string;
@@ -11,18 +11,45 @@ interface BranchItem {
   branchCode: string;
   district: string;
   area?: string;
-  status: string;
+  status: "active" | "inactive";
 }
 
 interface CreatedParcel {
-  _id: string;
   trackingId: string;
   deliveryFee: number;
-  status: string;
 }
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api/v1";
+const apiOrigin = (
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000"
+).replace(/\/+$/, "");
+const API_BASE = apiOrigin.endsWith("/api/v1")
+  ? apiOrigin
+  : `${apiOrigin}/api/v1`;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+const readResponse = async (response: Response): Promise<unknown> => {
+  const body: unknown = await response.json().catch(() => null);
+  const message =
+    isRecord(body) && typeof body.message === "string"
+      ? body.message
+      : undefined;
+
+  if (!response.ok) {
+    throw new Error(message || `Request failed (${response.status})`);
+  }
+
+  return body;
+};
+
+const isBranchItem = (value: unknown): value is BranchItem =>
+  isRecord(value) &&
+  typeof value._id === "string" &&
+  typeof value.name === "string" &&
+  typeof value.branchCode === "string" &&
+  typeof value.district === "string" &&
+  (value.status === "active" || value.status === "inactive");
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -62,24 +89,30 @@ export default function BookParcelPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [createdParcel, setCreatedParcel] = useState<CreatedParcel | null>(null);
+  const [createdParcel, setCreatedParcel] = useState<CreatedParcel | null>(
+    null,
+  );
 
   useEffect(() => {
+    let active = true;
+
     const loadInitialData = async () => {
       setLoadingBranches(true);
       try {
-        const [branchesRes, sessionRes] = await Promise.all([
-          fetch(`${API_BASE}/branches`, { credentials: "include" }),
-          fetch(`${API_BASE}/auth/get-session`, { credentials: "include" }),
-        ]);
-
-        const branchesData = await branchesRes.json();
-        const sessionData = await sessionRes.json();
-
-        const branchList: BranchItem[] = Array.isArray(branchesData.data)
-          ? branchesData.data.filter((b: BranchItem) => b.status === "active")
-          : [];
-
+        const branchesRes = await fetch(`${API_BASE}/branches`, {
+          credentials: "include",
+        });
+        const branchesData = await readResponse(branchesRes);
+        if (!isRecord(branchesData) || !Array.isArray(branchesData.data)) {
+          throw new Error("The server returned an invalid branches response");
+        }
+        if (!branchesData.data.every(isBranchItem)) {
+          throw new Error("The server returned invalid branch details");
+        }
+        const branchList = branchesData.data.filter(
+          (branch) => branch.status === "active",
+        );
+        if (!active) return;
         setBranches(branchList);
         if (branchList.length > 0) {
           setOriginBranch(branchList[0]._id);
@@ -89,37 +122,72 @@ export default function BookParcelPage() {
             setDestinationBranch(branchList[0]._id);
           }
         }
-
-        if (sessionData?.user) {
-          setSenderName(sessionData.user.name || "");
-          setSenderPhone(sessionData.user.phone || "");
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : "Failed to load branches.",
+          );
         }
-      } catch {
-        setError("Failed to load branches.");
       } finally {
-        setLoadingBranches(false);
+        if (active) setLoadingBranches(false);
+      }
+
+      try {
+        const sessionRes = await fetch(`${API_BASE}/auth/get-session`, {
+          credentials: "include",
+        });
+        const sessionData = await readResponse(sessionRes);
+        if (!active || !isRecord(sessionData) || !isRecord(sessionData.user)) {
+          return;
+        }
+        setSenderName(
+          typeof sessionData.user.name === "string"
+            ? sessionData.user.name.slice(0, 100)
+            : "",
+        );
+        setSenderPhone(
+          typeof sessionData.user.phone === "string"
+            ? sessionData.user.phone.replace(/\D/g, "").slice(0, 15)
+            : "",
+        );
+      } catch {
+        if (active) {
+          setError(
+            (current) =>
+              current ??
+              "Profile details could not be loaded. Enter sender details manually.",
+          );
+        }
       }
     };
 
-    loadInitialData();
+    void loadInitialData();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const pricingSummary = useMemo(() => {
     const origin = branches.find((b) => b._id === originBranch);
     const destination = branches.find((b) => b._id === destinationBranch);
-    const parsedWeight = Math.max(0.1, Number(weightKg) || 1);
+    const weight = Number(weightKg);
+    const parsedWeight = Number.isFinite(weight) && weight > 0 ? weight : 1;
 
-    const isInsideDhaka =
-      origin?.district?.trim().toLowerCase() === "dhaka" &&
-      destination?.district?.trim().toLowerCase() === "dhaka";
-
-    const baseCharge = isInsideDhaka ? 60 : 120;
+    const hasBranches = Boolean(origin && destination);
+    const isSameDistrict =
+      origin?.district.trim().toLowerCase() ===
+      destination?.district.trim().toLowerCase();
+    const baseCharge = !hasBranches ? 0 : isSameDistrict ? 60 : 120;
     const extraKg = Math.max(0, Math.ceil(parsedWeight) - 1);
     const extraWeightCharge = extraKg * 20;
     const totalFee = baseCharge + extraWeightCharge;
 
     return {
-      zoneLabel: isInsideDhaka ? "Inside Dhaka" : "Outside Dhaka",
+      zoneLabel: !hasBranches
+        ? "Select branches"
+        : isSameDistrict
+          ? "Within same district"
+          : "Cross-district",
       baseCharge,
       extraKg,
       extraWeightCharge,
@@ -127,13 +195,47 @@ export default function BookParcelPage() {
     };
   }, [branches, originBranch, destinationBranch, weightKg]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError(null);
     setCreatedParcel(null);
 
-    if (!originBranch || !destinationBranch) {
+    if (
+      !senderName.trim() ||
+      !senderPhone.trim() ||
+      !receiverName.trim() ||
+      !receiverPhone.trim() ||
+      !receiverAddress.trim()
+    ) {
+      setError("Complete all required sender and receiver fields.");
+      return;
+    }
+
+    if (
+      !originBranch ||
+      !destinationBranch ||
+      !branches.some((branch) => branch._id === originBranch) ||
+      !branches.some((branch) => branch._id === destinationBranch)
+    ) {
       setError("Please select both origin and destination branches.");
+      return;
+    }
+
+    const parsedWeight = Number(weightKg);
+    const parsedCodAmount = Number(codAmount);
+    if (
+      !Number.isFinite(parsedWeight) ||
+      parsedWeight < 0.1 ||
+      parsedWeight > 100
+    ) {
+      setError("Weight must be between 0.1 and 100 kg.");
+      return;
+    }
+    if (
+      paymentMethod === "cod" &&
+      (!Number.isFinite(parsedCodAmount) || parsedCodAmount < 0)
+    ) {
+      setError("COD amount must be zero or greater.");
       return;
     }
 
@@ -152,19 +254,27 @@ export default function BookParcelPage() {
           originBranch,
           destinationBranch,
           parcelType,
-          weightKg: Number(weightKg),
+          weightKg: parsedWeight,
           paymentMethod,
-          codAmount: paymentMethod === "cod" ? Number(codAmount) || 0 : 0,
+          codAmount: paymentMethod === "cod" ? parsedCodAmount : 0,
           note: note.trim() || undefined,
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || "Failed to book parcel");
+      const body = await readResponse(res);
+      if (
+        !isRecord(body) ||
+        !isRecord(body.data) ||
+        typeof body.data.trackingId !== "string" ||
+        typeof body.data.deliveryFee !== "number"
+      ) {
+        throw new Error("The server returned an invalid booking response");
       }
 
-      setCreatedParcel(data.data);
+      setCreatedParcel({
+        trackingId: body.data.trackingId,
+        deliveryFee: body.data.deliveryFee,
+      });
       setReceiverName("");
       setReceiverPhone("");
       setReceiverAddress("");
@@ -200,10 +310,10 @@ export default function BookParcelPage() {
 
         <motion.div whileHover={{ y: -1 }} whileTap={{ scale: 0.98 }}>
           <Link
-            href="/customer/dashboard/my-parcels"
+            href="/customer/dashboard"
             className="inline-block rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
           >
-            View My Parcels →
+            Back to Dashboard →
           </Link>
         </motion.div>
       </motion.div>
@@ -232,10 +342,10 @@ export default function BookParcelPage() {
               </div>
             </div>
             <Link
-              href="/customer/dashboard/my-parcels"
+              href="/customer/dashboard"
               className="rounded-lg bg-[#0F766E] px-3.5 py-2 text-xs font-medium text-white hover:opacity-95"
             >
-              Go to My Parcels
+              Go to Dashboard
             </Link>
           </div>
         </motion.div>
@@ -267,12 +377,17 @@ export default function BookParcelPage() {
             </h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label
+                  htmlFor="sender-name"
+                  className="block text-xs font-medium text-slate-700"
+                >
                   Sender Name *
                 </label>
                 <input
+                  id="sender-name"
                   type="text"
                   required
+                  maxLength={100}
                   value={senderName}
                   onChange={(e) => setSenderName(e.target.value)}
                   placeholder="Enter sender full name"
@@ -281,14 +396,23 @@ export default function BookParcelPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label
+                  htmlFor="sender-phone"
+                  className="block text-xs font-medium text-slate-700"
+                >
                   Sender Phone *
                 </label>
                 <input
-                  type="text"
+                  id="sender-phone"
+                  type="tel"
+                  inputMode="numeric"
+                  pattern="[0-9]{10,15}"
+                  maxLength={15}
                   required
                   value={senderPhone}
-                  onChange={(e) => setSenderPhone(e.target.value)}
+                  onChange={(e) =>
+                    setSenderPhone(e.target.value.replace(/\D/g, ""))
+                  }
                   placeholder="01XXXXXXXXX"
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F766E] focus:outline-none"
                 />
@@ -303,12 +427,17 @@ export default function BookParcelPage() {
             </h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label
+                  htmlFor="receiver-name"
+                  className="block text-xs font-medium text-slate-700"
+                >
                   Receiver Name *
                 </label>
                 <input
+                  id="receiver-name"
                   type="text"
                   required
+                  maxLength={100}
                   value={receiverName}
                   onChange={(e) => setReceiverName(e.target.value)}
                   placeholder="Enter receiver full name"
@@ -317,14 +446,23 @@ export default function BookParcelPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label
+                  htmlFor="receiver-phone"
+                  className="block text-xs font-medium text-slate-700"
+                >
                   Receiver Phone *
                 </label>
                 <input
-                  type="text"
+                  id="receiver-phone"
+                  type="tel"
+                  inputMode="numeric"
+                  pattern="[0-9]{10,15}"
+                  maxLength={15}
                   required
                   value={receiverPhone}
-                  onChange={(e) => setReceiverPhone(e.target.value)}
+                  onChange={(e) =>
+                    setReceiverPhone(e.target.value.replace(/\D/g, ""))
+                  }
                   placeholder="01XXXXXXXXX"
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F766E] focus:outline-none"
                 />
@@ -332,12 +470,17 @@ export default function BookParcelPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label
+                htmlFor="receiver-address"
+                className="block text-xs font-medium text-slate-700"
+              >
                 Delivery Address *
               </label>
               <input
+                id="receiver-address"
                 type="text"
                 required
+                maxLength={250}
                 value={receiverAddress}
                 onChange={(e) => setReceiverAddress(e.target.value)}
                 placeholder="House/Road/Area/Landmark"
@@ -354,16 +497,23 @@ export default function BookParcelPage() {
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label
+                  htmlFor="origin-branch"
+                  className="block text-xs font-medium text-slate-700"
+                >
                   Origin Branch *
                 </label>
                 <select
+                  id="origin-branch"
                   required
-                  disabled={loadingBranches}
+                  disabled={loadingBranches || branches.length === 0}
                   value={originBranch}
                   onChange={(e) => setOriginBranch(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#0F766E] focus:outline-none"
                 >
+                  <option value="" disabled>
+                    {loadingBranches ? "Loading branches..." : "Select branch"}
+                  </option>
                   {branches.map((b) => (
                     <option key={b._id} value={b._id}>
                       {b.name} ({b.branchCode}) — {b.district}
@@ -373,16 +523,23 @@ export default function BookParcelPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label
+                  htmlFor="destination-branch"
+                  className="block text-xs font-medium text-slate-700"
+                >
                   Destination Branch *
                 </label>
                 <select
+                  id="destination-branch"
                   required
-                  disabled={loadingBranches}
+                  disabled={loadingBranches || branches.length === 0}
                   value={destinationBranch}
                   onChange={(e) => setDestinationBranch(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#0F766E] focus:outline-none"
                 >
+                  <option value="" disabled>
+                    {loadingBranches ? "Loading branches..." : "Select branch"}
+                  </option>
                   {branches.map((b) => (
                     <option key={b._id} value={b._id}>
                       {b.name} ({b.branchCode}) — {b.district}
@@ -392,12 +549,25 @@ export default function BookParcelPage() {
               </div>
             </div>
 
+            {!loadingBranches && branches.length === 0 && (
+              <div
+                aria-live="polite"
+                className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+              >
+                No active branches are available for parcel booking right now.
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label
+                  htmlFor="parcel-type"
+                  className="block text-xs font-medium text-slate-700"
+                >
                   Parcel Type *
                 </label>
                 <select
+                  id="parcel-type"
                   value={parcelType}
                   onChange={(e) =>
                     setParcelType(
@@ -420,10 +590,14 @@ export default function BookParcelPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label
+                  htmlFor="weight-kg"
+                  className="block text-xs font-medium text-slate-700"
+                >
                   Weight (KG) *
                 </label>
                 <input
+                  id="weight-kg"
                   type="number"
                   step="0.1"
                   min="0.1"
@@ -436,10 +610,14 @@ export default function BookParcelPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label
+                  htmlFor="payment-method"
+                  className="block text-xs font-medium text-slate-700"
+                >
                   Payment Method *
                 </label>
                 <select
+                  id="payment-method"
                   value={paymentMethod}
                   onChange={(e) =>
                     setPaymentMethod(e.target.value as "cod" | "online")
@@ -454,12 +632,17 @@ export default function BookParcelPage() {
 
             {paymentMethod === "cod" && (
               <div>
-                <label className="block text-xs font-medium text-slate-700">
+                <label
+                  htmlFor="cod-amount"
+                  className="block text-xs font-medium text-slate-700"
+                >
                   COD Collection Amount (৳)
                 </label>
                 <input
+                  id="cod-amount"
                   type="number"
                   min="0"
+                  step="0.01"
                   value={codAmount}
                   onChange={(e) => setCodAmount(e.target.value)}
                   placeholder="0"
@@ -469,11 +652,16 @@ export default function BookParcelPage() {
             )}
 
             <div>
-              <label className="block text-xs font-medium text-slate-700">
+              <label
+                htmlFor="delivery-note"
+                className="block text-xs font-medium text-slate-700"
+              >
                 Delivery Note (Optional)
               </label>
               <textarea
+                id="delivery-note"
                 rows={2}
+                maxLength={300}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="Any handling instructions..."
@@ -486,7 +674,7 @@ export default function BookParcelPage() {
             whileHover={{ y: -1 }}
             whileTap={{ scale: 0.98 }}
             type="submit"
-            disabled={submitting || loadingBranches}
+            disabled={submitting || loadingBranches || branches.length === 0}
             className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0F766E] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:opacity-95 disabled:opacity-50 sm:w-auto"
           >
             <PackagePlus className="h-4 w-4" />
@@ -545,8 +733,8 @@ export default function BookParcelPage() {
 
           <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
             <p className="font-medium text-[#172B4D]">Rate Policy:</p>
-            <p className="mt-1">• Inside Dhaka: ৳60 (base)</p>
-            <p>• Outside Dhaka: ৳120 (base)</p>
+            <p className="mt-1">• Same district: ৳60 (base)</p>
+            <p>• Cross-district: ৳120 (base)</p>
             <p>• Extra weight: +৳20 per additional kg</p>
           </div>
         </motion.div>
